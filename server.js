@@ -27,18 +27,17 @@ const DUMMY=bcrypt.hashSync('x',10);
 const newKey=()=>'STAR-'+crypto.randomBytes(10).toString('hex').toUpperCase().match(/.{4}/g).join('-');
 const hk=k=>crypto.createHash('sha256').update(String(k||'').trim().toUpperCase()).digest('hex');
 const kick=id=>q("delete from session where (sess->>'uid')=$1",[String(id)]).catch(()=>{});
-async function mkCreator(name){
+async function mkUser(name,ro){
  for(let i=0;i<6;i++){const key=newKey(),un=i?name.slice(0,26)+Math.floor(Math.random()*900+100):name;
-  try{const r=await q("insert into users(username,hash,role,keyhash,gname) values($1,'!','creator',$2,$1) returning id",[un,hk(key)]);return{id:r.rows[0].id,username:un,key}}
+  try{const r=await q("insert into users(username,hash,role,keyhash,gname) values($1,'!',$3,$2,$1) returning id",[un,hk(key),ro]);return{id:r.rows[0].id,username:un,key}}
   catch(e){if(e.code!=='23505')throw e}}
  throw new Error('could not create creator')}
+const mkCreator=n=>mkUser(n,'creator');
 // ---- login
 app.post('/api/login',auth,ah(async(a,b)=>{const r=await q("select id from users where keyhash=$1 and role='creator'",[hk(a.body.key)]);
  if(!r.rows[0])return b.status(401).json({error:'Invalid access key'});await login(a,r.rows[0].id);b.json({ok:1})}));
-app.post('/api/admin/login',auth,ah(async(a,b)=>{
- const r=await q("select id,hash from users where (email=$1 or lower(username)=$1) and role in ('admin','owner')",[str(a.body.username,200).toLowerCase()]);const u=r.rows[0];
- const ok=await bcrypt.compare(String(a.body.password||''),u?u.hash:DUMMY);
- if(!u||!ok)return b.status(401).json({error:'Invalid admin credentials'});await login(a,u.id);b.json({ok:1})}));
+app.post('/api/admin/login',auth,ah(async(a,b)=>{const r=await q("select id from users where keyhash=$1 and role in ('admin','owner')",[hk(a.body.key)]);
+ if(!r.rows[0])return b.status(401).json({error:'Invalid access key'});await login(a,r.rows[0].id);b.json({ok:1})}));
 app.post('/api/logout',(a,b)=>a.session.destroy(()=>{b.clearCookie('sc.sid');b.json({ok:1})}));
 app.get('/api/me',ah(async(a,b)=>{if(!a.session.uid)return b.json(null);
  b.json((await q('select id,username,role,gname,discord,bio,avatar from users where id=$1',[a.session.uid])).rows[0]||null)}));
@@ -71,13 +70,10 @@ app.delete('/api/admin/creators/:id',needAdmin,ah(async(a,b)=>{const id=parseInt
  await q("update apps set user_id=null,status='declined' where user_id=$1",[id]);await q("delete from users where id=$1 and role='creator'",[id]);await kick(id);b.json({ok:1})}));
 // ---- owner only: admin logins
 app.get('/api/owner/admins',needOwner,ah(async(a,b)=>b.json((await q("select id,username,role from users where role in ('admin','owner') order by id")).rows)));
-app.post('/api/owner/admins',needOwner,ah(async(a,b)=>{const un=str(a.body.username,30).toLowerCase().replace(/[^a-z0-9_.-]/g,''),pw=String(a.body.password||'');
- if(un.length<3)return b.status(400).json({error:'Username needs 3+ letters/numbers'});if(pw.length<10||pw.length>100)return b.status(400).json({error:'Password must be 10-100 characters'});
- try{await q("insert into users(username,hash,role) values($1,$2,'admin')",[un,await bcrypt.hash(pw,11)]);b.json({ok:1})}
- catch(e){if(e.code==='23505')return b.status(400).json({error:'That username is taken'});throw e}}));
-app.put('/api/owner/admins/:id/password',needOwner,ah(async(a,b)=>{const id=parseInt(a.params.id,10),pw=String(a.body.password||'');
- if(pw.length<10||pw.length>100)return b.status(400).json({error:'Password must be 10-100 characters'});
- await q("update users set hash=$1 where id=$2 and role='admin'",[await bcrypt.hash(pw,11),id]);await kick(id);b.json({ok:1})}));
+app.post('/api/owner/admins',needOwner,ah(async(a,b)=>{const n=str(a.body.name,30);if(n.length<2)return b.status(400).json({error:'Enter a name (2+ characters)'});
+ const c=await mkUser(n,'admin');b.json({name:c.username,key:c.key})}));
+app.post('/api/owner/admins/:id/key',needOwner,ah(async(a,b)=>{const id=parseInt(a.params.id,10),key=newKey();
+ const r=await q("update users set keyhash=$1 where id=$2 and role='admin' returning username",[hk(key),id]);if(!r.rows[0])return b.status(404).json({error:'Not found'});await kick(id);b.json({name:r.rows[0].username,key})}));
 app.delete('/api/owner/admins/:id',needOwner,ah(async(a,b)=>{const id=parseInt(a.params.id,10);await q("delete from users where id=$1 and role='admin'",[id]);await kick(id);b.json({ok:1})}));
 // ---- files: admins upload, everyone logged in downloads (stored in Postgres)
 const up=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1048576,files:1}}).single('file');
@@ -101,8 +97,7 @@ app.get('/admin',(a,b)=>b.sendFile(__dirname+'/public/admin.html'));
  create table if not exists apps(id serial primary key,user_id int unique references users(id) on delete cascade,gtag text not null,discord text,yt text not null,subs bigint,ctype text,why text,stand text,videos text,extra text,status text not null default 'pending',created timestamptz default now());
  create unique index if not exists apps_gtag on apps(lower(gtag));create unique index if not exists apps_yt on apps(lower(yt));
  create table if not exists files(id serial primary key,user_id int references users(id) on delete cascade,name text,mime text,size int,data bytea,shared boolean default false,created timestamptz default now())`);
- if(process.env.OWNER_PASSWORD){const un=(process.env.OWNER_USERNAME||'zentiousowner').toLowerCase(),h=await bcrypt.hash(process.env.OWNER_PASSWORD,11);
-  await q(`insert into users(email,hash,role,username) values($1,$2,'owner',$3) on conflict(email) do update set hash=$2,role='owner',username=$3`,[un+'@star.local',h,un])}
- else console.warn('OWNER_PASSWORD is not set: no owner account will exist');
+ if(process.env.OWNER_PASSWORD){const un=(process.env.OWNER_USERNAME||'zentiousowner').toLowerCase();
+  await q(`insert into users(email,hash,role,username,keyhash) values($1,'!','owner',$2,$3) on conflict(email) do update set hash='!',role='owner',username=$2,keyhash=$3`,[un+'@star.local',un,hk(process.env.OWNER_PASSWORD)])} else console.warn('OWNER_PASSWORD is not set: no owner account will exist');
  app.listen(process.env.PORT||3000,()=>console.log('Star Creators running'));
 })().catch(e=>{console.error(e);process.exit(1)});
