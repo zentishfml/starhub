@@ -11,3 +11,4 @@ services:
       - {key: SESSION_SECRET, generateValue: true}
       - {key: DATABASE_URL, sync: false}
       - {key: OWNER_PASSWORD, sync: false}
+      - {key: ANTHROPIC_API_KEY, sync: false}

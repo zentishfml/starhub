@@ -1,6 +1,6 @@
 const app=$('#app');let me=null;const safe=u=>/^https:\/\//.test(u||'')?u:'#';
 async function loadMe(){try{me=await api('/me')}catch{me=null}
- $('#nav').innerHTML=`<a href="#creators">Creators</a><a href="#mission">Mission</a><a href="#/apply">Apply</a>`+(me?(me.role!=='creator'?'<a href="/admin/login">Admin</a>':'')+`<a href="#/dash">Dashboard</a><a href="#" id="lo">Log out</a>`:'')}
+ $('#nav').innerHTML=`<a href="#creators">Creators</a><a href="#mission">Mission</a><a href="#/apply">Apply</a>`+(me?(me.role!=='creator'?'<a href="/admin/login">Admin</a>':'')+`<a href="#/dash">Dashboard</a><a href="#" id="lo">Log out</a>`:'');dispatchEvent(new CustomEvent('me',{detail:me}))}
 document.addEventListener('click',async e=>{if(e.target.id==='lo'){e.preventDefault();await send('/logout',{});me=null;await loadMe();location.hash='#/';route()}});
 async function home(){
  const [st,fe]=await Promise.all([api('/stats'),api('/featured')]);
