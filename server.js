@@ -36,6 +36,8 @@ const mkCreator=n=>mkUser(n,'creator');
 // ---- login
 app.post('/api/login',auth,ah(async(a,b)=>{const r=await q("select id from users where keyhash=$1 and role='creator'",[hk(a.body.key)]);
  if(!r.rows[0])return b.status(401).json({error:'Invalid access key'});await login(a,r.rows[0].id);b.json({ok:1})}));
+app.post('/api/verify-key',auth,ah(async(a,b)=>{const u=(await q('select role from users where keyhash=$1',[hk(a.body.key)])).rows[0];
+ if(!u)return b.status(401).json({ok:false});b.json({ok:true,role:u.role})}));
 app.post('/api/admin/login',auth,ah(async(a,b)=>{const r=await q("select id from users where keyhash=$1 and role in ('admin','owner')",[hk(a.body.key)]);
  if(!r.rows[0])return b.status(401).json({error:'Invalid access key'});await login(a,r.rows[0].id);b.json({ok:1})}));
 app.post('/api/logout',(a,b)=>a.session.destroy(()=>{b.clearCookie('sc.sid');b.json({ok:1})}));
