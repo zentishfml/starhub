@@ -13,3 +13,5 @@ async function filesPanel(el,{upload}){
   try{await api('/files',{method:'POST',body:new FormData(f)});filesPanel(el,{upload})}catch(x){m.textContent=x.message}};
  el.onclick=async e=>{const id=e.target.dataset.del;if(id&&confirm('Delete this file?')){await api('/files/'+id,{method:'DELETE'});filesPanel(el,{upload})}};
 }
+
+function devId(){try{let d=localStorage.getItem('sc_dev');if(!d){d=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');localStorage.setItem('sc_dev',d)}return d}catch{return ''}}

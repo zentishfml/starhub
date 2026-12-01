@@ -33,13 +33,30 @@ async function mkUser(name,ro){
   catch(e){if(e.code!=='23505')throw e}}
  throw new Error('could not create creator')}
 const mkCreator=n=>mkUser(n,'creator');
+// ---- one device per key (the owner's key is exempt). col is only ever 'dev_mod' or 'dev_web'.
+async function devOk(u,col,dev){
+ if(u.role==='owner')return true;dev=str(dev,100);if(dev.length<8)return null;
+ if(u[col]===dev)return true;
+ if(!u[col]){const r=await q(`update users set ${col}=$1 where id=$2 and ${col} is null returning id`,[dev,u.id]);if(r.rows[0])return true;
+  const a=(await q(`select ${col} from users where id=$1`,[u.id])).rows[0];return !!a&&a[col]===dev}
+ return false}
+const DEVMSG='This key is already used on another device. Ask an admin to reset it.';
 // ---- login
-app.post('/api/login',auth,ah(async(a,b)=>{const r=await q("select id from users where keyhash=$1 and role='creator'",[hk(a.body.key)]);
- if(!r.rows[0])return b.status(401).json({error:'Invalid access key'});await login(a,r.rows[0].id);b.json({ok:1})}));
-app.post('/api/verify-key',auth,ah(async(a,b)=>{const u=(await q('select role from users where keyhash=$1',[hk(a.body.key)])).rows[0];
- if(!u)return b.status(401).json({ok:false});b.json({ok:true,role:u.role})}));
-app.post('/api/admin/login',auth,ah(async(a,b)=>{const r=await q("select id from users where keyhash=$1 and role in ('admin','owner')",[hk(a.body.key)]);
- if(!r.rows[0])return b.status(401).json({error:'Invalid access key'});await login(a,r.rows[0].id);b.json({ok:1})}));
+app.post('/api/login',auth,ah(async(a,b)=>{const u=(await q("select id,role,dev_web from users where keyhash=$1 and role='creator'",[hk(a.body.key)])).rows[0];
+ if(!u)return b.status(401).json({error:'Invalid access key'});
+ const ok=await devOk(u,'dev_web',a.body.device);if(ok===null)return b.status(400).json({error:'Your browser could not be identified'});
+ if(!ok)return b.status(403).json({error:DEVMSG});
+ await login(a,u.id);b.json({ok:1})}));
+app.post('/api/verify-key',auth,ah(async(a,b)=>{const u=(await q('select id,role,dev_mod from users where keyhash=$1',[hk(a.body.key)])).rows[0];
+ if(!u)return b.status(401).json({ok:false});
+ const ok=await devOk(u,'dev_mod',a.body.device);if(ok===null)return b.status(400).json({ok:false,error:'device'});
+ if(!ok)return b.status(403).json({ok:false,error:'device'});
+ b.json({ok:true,role:u.role})}));
+app.post('/api/admin/login',auth,ah(async(a,b)=>{const u=(await q("select id,role,dev_web from users where keyhash=$1 and role in ('admin','owner')",[hk(a.body.key)])).rows[0];
+ if(!u)return b.status(401).json({error:'Invalid access key'});
+ const ok=await devOk(u,'dev_web',a.body.device);if(ok===null)return b.status(400).json({error:'Your browser could not be identified'});
+ if(!ok)return b.status(403).json({error:DEVMSG});
+ await login(a,u.id);b.json({ok:1})}));
 app.post('/api/logout',(a,b)=>a.session.destroy(()=>{b.clearCookie('sc.sid');b.json({ok:1})}));
 app.get('/api/me',ah(async(a,b)=>{if(!a.session.uid)return b.json(null);
  b.json((await q('select id,username,role,gname,discord,bio,avatar from users where id=$1',[a.session.uid])).rows[0]||null)}));
@@ -82,19 +99,21 @@ app.put('/api/admin/apps/:id',needAdmin,ah(async(a,b)=>{const id=parseInt(a.para
  let out={ok:1};
  if(st==='accepted'&&!ap.user_id){const c=await mkCreator(ap.gtag);await q('update apps set user_id=$1 where id=$2',[c.id,id]);out={ok:1,name:c.username,key:c.key}}
  await q('update apps set status=$1 where id=$2',[st,id]);b.json(out)}));
-app.get('/api/admin/creators',needAdmin,ah(async(a,b)=>b.json((await q("select id,username,created from users where role='creator' order by id desc limit 500")).rows)));
+app.get('/api/admin/creators',needAdmin,ah(async(a,b)=>b.json((await q("select id,username,created,(dev_mod is not null or dev_web is not null) locked from users where role='creator' order by id desc limit 500")).rows)));
 app.post('/api/admin/creators',needAdmin,ah(async(a,b)=>{const n=str(a.body.name,30);if(n.length<2)return b.status(400).json({error:'Enter a name (2+ characters)'});
  const c=await mkCreator(n);b.json({name:c.username,key:c.key})}));
 app.post('/api/admin/creators/:id/key',needAdmin,ah(async(a,b)=>{const id=parseInt(a.params.id,10),key=newKey();
- const r=await q("update users set keyhash=$1 where id=$2 and role='creator' returning username",[hk(key),id]);if(!r.rows[0])return b.status(404).json({error:'Not found'});await kick(id);b.json({name:r.rows[0].username,key})}));
+ const r=await q("update users set keyhash=$1,dev_mod=null,dev_web=null where id=$2 and role='creator' returning username",[hk(key),id]);if(!r.rows[0])return b.status(404).json({error:'Not found'});await kick(id);b.json({name:r.rows[0].username,key})}));
+app.post('/api/admin/creators/:id/reset-device',needAdmin,ah(async(a,b)=>{await q("update users set dev_mod=null,dev_web=null where id=$1 and role='creator'",[parseInt(a.params.id,10)]);b.json({ok:1})}));
+app.post('/api/owner/admins/:id/reset-device',needOwner,ah(async(a,b)=>{await q("update users set dev_mod=null,dev_web=null where id=$1 and role='admin'",[parseInt(a.params.id,10)]);b.json({ok:1})}));
 app.delete('/api/admin/creators/:id',needAdmin,ah(async(a,b)=>{const id=parseInt(a.params.id,10);
  await q("update apps set user_id=null,status='declined' where user_id=$1",[id]);await q("delete from users where id=$1 and role='creator'",[id]);await kick(id);b.json({ok:1})}));
 // ---- owner only: admin logins
-app.get('/api/owner/admins',needOwner,ah(async(a,b)=>b.json((await q("select id,username,role from users where role in ('admin','owner') order by id")).rows)));
+app.get('/api/owner/admins',needOwner,ah(async(a,b)=>b.json((await q("select id,username,role,(dev_mod is not null or dev_web is not null) locked from users where role in ('admin','owner') order by id")).rows)));
 app.post('/api/owner/admins',needOwner,ah(async(a,b)=>{const n=str(a.body.name,30);if(n.length<2)return b.status(400).json({error:'Enter a name (2+ characters)'});
  const c=await mkUser(n,'admin');b.json({name:c.username,key:c.key})}));
 app.post('/api/owner/admins/:id/key',needOwner,ah(async(a,b)=>{const id=parseInt(a.params.id,10),key=newKey();
- const r=await q("update users set keyhash=$1 where id=$2 and role='admin' returning username",[hk(key),id]);if(!r.rows[0])return b.status(404).json({error:'Not found'});await kick(id);b.json({name:r.rows[0].username,key})}));
+ const r=await q("update users set keyhash=$1,dev_mod=null,dev_web=null where id=$2 and role='admin' returning username",[hk(key),id]);if(!r.rows[0])return b.status(404).json({error:'Not found'});await kick(id);b.json({name:r.rows[0].username,key})}));
 app.delete('/api/owner/admins/:id',needOwner,ah(async(a,b)=>{const id=parseInt(a.params.id,10);await q("delete from users where id=$1 and role='admin'",[id]);await kick(id);b.json({ok:1})}));
 // ---- files: admins upload, everyone logged in downloads (stored in Postgres)
 const up=multer({storage:multer.memoryStorage(),limits:{fileSize:5*1048576,files:1}}).single('file');
@@ -113,7 +132,7 @@ app.get('/admin',(a,b)=>b.sendFile(__dirname+'/public/admin.html'));
 (async()=>{
  await q(`create table if not exists users(id serial primary key,email text unique,hash text not null,role text not null default 'creator',gname text default '',discord text default '',bio text default '',avatar text default '',created timestamptz default now());
  alter table users alter column email drop not null;
- alter table users add column if not exists username text;alter table users add column if not exists keyhash text;
+ alter table users add column if not exists username text;alter table users add column if not exists keyhash text;alter table users add column if not exists dev_mod text;alter table users add column if not exists dev_web text;
  create unique index if not exists users_username on users(lower(username));create unique index if not exists users_keyhash on users(keyhash);
  create table if not exists apps(id serial primary key,user_id int unique references users(id) on delete cascade,gtag text not null,discord text,yt text not null,subs bigint,ctype text,why text,stand text,videos text,extra text,status text not null default 'pending',created timestamptz default now());
  create unique index if not exists apps_gtag on apps(lower(gtag));create unique index if not exists apps_yt on apps(lower(yt));
